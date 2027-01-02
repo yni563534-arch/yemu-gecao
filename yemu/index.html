@@ -85,6 +85,19 @@
   #bossbar .name { font-family: "Noto Serif SC", serif; font-weight: 900; color: #ffb3a3; text-shadow: 0 1px 6px #000; font-size: 15px; margin-bottom: 4px; letter-spacing: .2em; }
   #bossouter { height: 12px; border: 1px solid rgba(255,179,163,.6); border-radius: 6px; background: rgba(0,0,0,.6); overflow: hidden; }
   #bossfill { height: 100%; width: 100%; background: linear-gradient(90deg, #a51f2d, #e0453a); }
+  #bosswarn {
+    position: absolute; top: 118px; left: 50%; transform: translateX(-50%);
+    display: none; padding: 7px 22px; border-radius: 999px; white-space: nowrap;
+    font-family: "Noto Serif SC", serif; font-weight: 900; font-size: clamp(15px, 4.2vw, 21px);
+    letter-spacing: .14em; color: #ffe1da; background: rgba(90,10,16,.84);
+    border: 1.5px solid rgba(255,90,74,.85); text-shadow: 0 1px 6px #000;
+    box-shadow: 0 0 22px rgba(224,69,58,.55);
+    animation: bosswarnPulse .55s ease-in-out infinite alternate;
+  }
+  @keyframes bosswarnPulse {
+    from { transform: translateX(-50%) scale(1); }
+    to { transform: translateX(-50%) scale(1.045); }
+  }
   #toast {
     position: absolute; top: 22%; left: 50%; transform: translate(-50%, -50%);
     font-family: "Noto Serif SC", serif; font-weight: 900; font-size: clamp(22px, 6vw, 38px);
@@ -214,11 +227,13 @@
     #kills { top: 84px; font-size: 12px; }
     #phasebar { font-size: 11.5px; padding: 3px 10px; max-width: 94vw; }
     #bossbar { top: 162px; }
+    #bosswarn { top: 110px; max-width: 94vw; white-space: normal; text-align: center; }
     #toast { top: 38%; }
     .ghostbtn { margin-left: 0; margin-top: 12px; }
   }
   @media (prefers-reduced-motion: reduce) {
     .card, .char, #xpfill, #hpfill, #windicon { transition: none; }
+    #bosswarn { animation: none; }
   }
 </style>
 </head>
@@ -246,6 +261,7 @@
     <button class="iconbtn" id="pausebtn" type="button" aria-label="暂停">❚❚</button>
   </div>
   <div id="bossbar"><div class="name" id="bossname">精英</div><div id="bossouter"><div id="bossfill"></div></div></div>
+  <div id="bosswarn"></div>
   <div id="toast"></div>
   <div id="hint">拖动屏幕移动</div>
 </div>
@@ -275,7 +291,7 @@
 <!-- 升级 -->
 <div class="overlay" id="levelup">
   <div class="panel">
-    <h2 class="lvl-title">升级！</h2>
+    <h2 class="lvl-title" id="lvltitle">升级！</h2>
     <p class="lvl-sub" id="lvlsub">选一个强化</p>
     <div class="cards" id="cards"></div>
   </div>
@@ -609,6 +625,7 @@
   var monsterTier, evoAnnounced, enrageWarned;
   var phaseIdx, curPhase, phaseWarned, collapseStage, erosionWarned;
   var acidPools, fog, boarTimer, boarWarned, acidWarned;
+  var mobPauseT, bossSchedule, bossesDefeated, choiceMode;
   var needsDraw, currentChoices = [];
   var camX = 0, camY = 0, selectedChar = 0;
   var sessionBest = null;
@@ -638,6 +655,12 @@
     phaseIdx = 0; curPhase = phaseInfo(0); phaseWarned = {};
     collapseStage = 0; erosionWarned = false;
     acidPools = []; fog = null; boarTimer = 8; boarWarned = false; acidWarned = false;
+    mobPauseT = 0; bossesDefeated = []; choiceMode = 'level';
+    bossSchedule = [
+      { id: 'grom', name: '荆棘巨兽·格罗姆', at: 180, warned: false, spawned: false, angle: 0 },
+      { id: 'king', name: '夜幕君王', at: 480, warned: false, spawned: false, angle: 0 }
+    ];
+    var bwEl = $('bosswarn'); if (bwEl) bwEl.style.display = 'none';
   }
   player = newPlayer(CHARS[0]); resetWorld();
 
@@ -818,7 +841,7 @@
     enemies.forEach(function (e) {
       if (e.hp <= 0) return;
       if (e.elite) e.dmg *= 1.05; // 精英伤害每分钟 +5%（7–8 分 ×1.05、8–9 分 ×1.10、9–10 分 ×1.16，只升不降；新刷精英在 spawnEnemy 里直接带上当前倍率）
-      if (stage >= 1 && !e.maxShield && !e.sustainedBoss) { e.maxShield = e.maxHp * 0.35; e.shield = e.maxShield; } // 持续战首领的护盾已计入 30 万血池，不再额外叠加
+      if (stage >= 1 && !e.maxShield && !e.sustainedBoss && !e.namedBoss) { e.maxShield = e.maxHp * 0.35; e.shield = e.maxShield; } // 持续战首领/Boss 的血池已是定值，不再额外叠加护盾
       if (stage >= 2) e.superArmor = true;
       if (stage >= 3 && !e.boss && !e.splitChild && e.type !== 'boar') e.split = true; // 普通精英也会分裂，首领与野猪不会
       e.r *= 1.1; // 数值崩坏：体型每分钟增大 10%，攻击判定范围（半径）同步扩大
@@ -1165,10 +1188,291 @@
       eliteTimer = curPhase.eliteInterval;
       var pool = ENEMY_TYPES.filter(function (t) { return gameTime >= t.unlock && t.id !== 'bat' && t.id !== 'acidfly' && t.id !== 'boar'; });
       var boss = spawnEnemy(pool[pool.length - 1], true, true);
-      bossRef = boss;
+      if (!(bossRef && bossRef.hp > 0 && bossRef.namedBoss)) bossRef = boss;
       toast('首领出现了！');
       sfx('boom');
     }
+  }
+
+
+  /* ---------------- Boss 战 ----------------
+     3:00 荆棘巨兽·格罗姆 / 8:00 夜幕君王：出现前 5 秒横幅预警＋落点标记，
+     登场时小怪短暂停顿，头顶与顶部都有血条，击败掉专属宝箱。
+     血量是该进化阶数下的定值（格罗姆三阶 12 万、君王八阶 90 万）；
+     战斗拖进下一进化分钟时，Boss 仍随全体怪物一起进化，
+     召唤的小怪也按当前进化阶数出生。Boss 的百分比伤害都走 hurtPlayer，
+     同样受单次不超过生命上限 55% 的封顶保护。 */
+  var BOSS_DEFS = {
+    grom: { name: '荆棘巨兽·格罗姆', hp: 120000, tier: 3, r: 64, speed: 102, contactPct: 0.18, xp: 130,
+      color: '#4a6e35', dark: '#2c4420', intro: '荆棘巨兽·格罗姆来了——躲开它的冲锋！' },
+    king: { name: '夜幕君王', hp: 900000, tier: 8, r: 58, speed: 88, contactPct: 0.22, xp: 320,
+      color: '#3a2456', dark: '#1e1230', intro: '夜幕君王降临——小心它的弹幕！' }
+  };
+  function clampToFog(x, y, inset) {
+    if (!fog || phaseIdx !== 2) return { x: x, y: y };
+    var hx = fog.hx * fog.scale, hy = fog.hy * fog.scale;
+    return { x: clamp(x, fog.cx - hx + inset, fog.cx + hx - inset),
+             y: clamp(y, fog.cy - hy + inset, fog.cy + hy - inset) };
+  }
+  function bossSpawnPos(entry) {
+    var dist = clamp(Math.min(W, H) * 0.42, 270, 440);
+    return clampToFog(player.x + Math.cos(entry.angle) * dist,
+                      player.y + Math.sin(entry.angle) * dist, 84);
+  }
+  function activeBossWarning() {
+    for (var i = 0; i < bossSchedule.length; i++) {
+      var entry = bossSchedule[i];
+      if (entry.warned && !entry.spawned && gameTime < entry.at) return entry;
+    }
+    return null;
+  }
+  function refreshBossRef() {
+    if (bossRef && bossRef.hp > 0) return;
+    bossRef = null;
+    var i;
+    for (i = 0; i < enemies.length; i++) {
+      if (enemies[i].hp > 0 && enemies[i].namedBoss) { bossRef = enemies[i]; return; }
+    }
+    for (i = 0; i < enemies.length; i++) {
+      if (enemies[i].hp > 0 && enemies[i].boss) { bossRef = enemies[i]; return; }
+    }
+  }
+  function bossTick(dt) {
+    if (mobPauseT > 0) mobPauseT = Math.max(0, mobPauseT - dt);
+    bossSchedule.forEach(function (entry) {
+      if (entry.spawned) return;
+      if (!entry.warned && gameTime >= entry.at - 5) { // 出现前 5 秒预警
+        entry.warned = true;
+        entry.angle = Math.random() * Math.PI * 2;
+        shake = Math.max(shake, 2);
+        sfx('warn');
+      }
+      if (gameTime >= entry.at) spawnBoss(entry);
+    });
+  }
+  function spawnBoss(entry) {
+    entry.spawned = true;
+    var def = BOSS_DEFS[entry.id];
+    var brute = ENEMY_TYPES.filter(function (t) { return t.id === 'brute'; })[0];
+    var e = spawnEnemy(brute, true, true);
+    var pos = bossSpawnPos(entry);
+    if (Math.hypot(pos.x - player.x, pos.y - player.y) < 220) {
+      entry.angle += Math.PI;
+      pos = bossSpawnPos(entry);
+    }
+    e.x = pos.x; e.y = pos.y;
+    e.type = entry.id; e.name = def.name; e.namedBoss = true; e.bossKind = entry.id;
+    // 血量随怪物进化等级：定值对应登场阶数，阶数更高时按每阶 +7% 生命同步放大
+    e.maxHp = e.hp = Math.round(def.hp * Math.pow(1.07, monsterTier - def.tier));
+    e.r = def.r; e.speed = def.speed; e.color = def.color; e.dark = def.dark;
+    e.dmg = player.maxHp * def.contactPct + player.mods.armor;
+    e.baseXp = def.xp;
+    e.xp = Math.max(1, Math.round(def.xp * evoStats(monsterTier).xp));
+    e.shield = 0; e.maxShield = 0; // 血池就是定值，不再额外叠崩坏护盾
+    e.superArmor = true; e.sustainedBoss = true; e.split = false;
+    e.mode = 'intro'; e.modeT = 1.0;
+    e.chargeCd = 2.4; e.summonCd = 5.5;
+    e.teleportCd = 6.2; e.barrageCd = 2.6; e.castT = 0;
+    e.enraged = false; e.strafeDir = Math.random() < 0.5 ? -1 : 1;
+    e.barrageOffset = Math.random() * Math.PI * 2;
+    e.evoFlash = 0.7;
+    bossRef = e;
+    mobPauseT = 1.4; // Boss 登场，小怪短暂停顿
+    effects.push({ kind: 'ring', x: e.x, y: e.y, r: 20, maxR: 245, life: 0.6,
+      color: entry.id === 'grom' ? '#a8f0c8' : '#c9b8ff' });
+    burst(e.x, e.y, def.color, 50, 340);
+    burst(e.x, e.y, '#ffd98a', 26, 260);
+    shake = Math.max(shake, 8);
+    sfx('boom'); sfx('warn');
+    toast(def.intro);
+    return e;
+  }
+  function bossContact(e, d) {
+    if (e.touchCd <= 0 && d < e.r + player.r - 2) {
+      e.touchCd = 0.8;
+      hurtPlayer(e.dmg);
+    }
+  }
+  function gromSummon(e) {
+    // 召唤一圈小怪围住自己，按当前进化阶数出生；单次伤害为生命上限的 15%
+    var pattern = ['skeleton', 'slime', 'ghost', 'slime', 'spitter',
+                   'skeleton', 'slime', 'ghost', 'skeleton', 'slime'];
+    pattern.forEach(function (typeId, i) {
+      var type = ENEMY_TYPES.filter(function (t) { return t.id === typeId; })[0];
+      var m = spawnEnemy(type, false);
+      var a = i / pattern.length * Math.PI * 2 + rand(-0.12, 0.12);
+      m.x = e.x + Math.cos(a) * 178;
+      m.y = e.y + Math.sin(a) * 178;
+      m.dmg = player.maxHp * 0.15 + player.mods.armor;
+      m.touchCd = 0.45; m.stun = 0.3; m.evoFlash = 0.5;
+      burst(m.x, m.y, '#7ee8a2', 8, 170);
+    });
+    effects.push({ kind: 'ring', x: e.x, y: e.y, r: 24, maxR: 215, life: 0.45, color: '#7ee8a2' });
+    addText(e.x, e.y - e.r - 14, '荆棘召唤！', '#a8f0c8', 17);
+    shake = Math.max(shake, 4);
+    sfx('boom');
+  }
+  function kingBarrage(e) {
+    // 环形弹幕：单发为生命上限的 45%，狂暴后单发降到 25% 但更密、更快、更勤
+    var count = e.enraged ? 26 : 18;
+    var speed = e.enraged ? 325 : 268;
+    var pct = e.enraged ? 0.25 : 0.45;
+    e.barrageOffset += 0.41; // 每轮错开角度，上一轮的缝隙这一轮是弹道
+    for (var i = 0; i < count; i++) {
+      var a = e.barrageOffset + i / count * Math.PI * 2;
+      projectiles.push({ kind: 'bossbolt',
+        x: e.x + Math.cos(a) * e.r * 0.7, y: e.y + Math.sin(a) * e.r * 0.7,
+        vx: Math.cos(a) * speed, vy: Math.sin(a) * speed,
+        dmg: player.maxHp * pct + player.mods.armor, r: 11, life: 3.4 });
+    }
+    burst(e.x, e.y, '#c9b8ff', 24, 260);
+    shake = Math.max(shake, 3);
+    sfx('zap');
+  }
+  function kingTeleport(e) {
+    burst(e.x, e.y, '#8a6ee0', 30, 280);
+    effects.push({ kind: 'ring', x: e.x, y: e.y, r: 14, maxR: 120, life: 0.35, color: '#8a6ee0' });
+    var pos = null, bestScore = -1;
+    for (var ti = 0; ti < 8; ti++) {
+      var a = Math.random() * Math.PI * 2;
+      var cand = clampToFog(player.x + Math.cos(a) * 345, player.y + Math.sin(a) * 345, 76);
+      // 落点既要离玩家够远，也要离原位够远，瞬移才看得出来
+      var score = Math.min(Math.hypot(cand.x - player.x, cand.y - player.y),
+                           Math.hypot(cand.x - e.x, cand.y - e.y));
+      if (score > bestScore) { bestScore = score; pos = cand; }
+    }
+    e.x = pos.x; e.y = pos.y;
+    e.strafeDir *= -1;
+    effects.push({ kind: 'ring', x: e.x, y: e.y, r: 14, maxR: 130, life: 0.4, color: '#c9b8ff' });
+    burst(e.x, e.y, '#c9b8ff', 30, 280);
+    sfx('zap');
+  }
+  function bossMove(e, dt) {
+    var dx = player.x - e.x, dy = player.y - e.y;
+    var d = Math.hypot(dx, dy) || 1;
+    var slowed = e.slowed; e.slowed = false;
+    if (e.mode === 'intro') { // 登场咆哮 1 秒，给玩家看清它、拉开距离
+      e.modeT -= dt;
+      if (e.modeT <= 0) e.mode = 'stalk';
+      return;
+    }
+    if (e.bossKind === 'grom') {
+      if (e.mode === 'windup') {
+        // 蓄力锁定：红线已经画出，横移出红线就能躲开冲锋
+        bossContact(e, d);
+        e.modeT -= dt;
+        if (Math.random() < dt * 20) {
+          burst(e.x - Math.cos(e.chargeAngle) * e.r, e.y + e.r * 0.6, '#c9b8a0', 1, 90);
+        }
+        if (e.modeT <= 0) {
+          e.mode = 'charge'; e.chargeState = 'charge'; e.chargeHit = false;
+          e.chargeLeft = Math.hypot(e.lockX - e.x, e.lockY - e.y) + 260;
+          e.chargeCd = 4.4;
+          shake = Math.max(shake, 4);
+          sfx('boom');
+        }
+        return;
+      }
+      if (e.mode === 'charge') {
+        var step = 800 * dt;
+        e.x += Math.cos(e.chargeAngle) * step;
+        e.y += Math.sin(e.chargeAngle) * step;
+        e.chargeLeft -= step;
+        burst(e.x - Math.cos(e.chargeAngle) * e.r * 0.8, e.y + e.r * 0.5, '#e8dcc0', 2, 130);
+        enemies.forEach(function (o) { // 冲锋撞开沿途小怪
+          if (o !== e && !o.boss && o.hp > 0 &&
+              dist2(e.x, e.y, o.x, o.y) < Math.pow(e.r + o.r - 4, 2)) {
+            var pa = Math.atan2(o.y - e.y, o.x - e.x);
+            o.kx += Math.cos(pa) * 420; o.ky += Math.sin(pa) * 420;
+          }
+        });
+        var pd = Math.hypot(player.x - e.x, player.y - e.y);
+        if (!e.chargeHit && pd < e.r + player.r) {
+          e.chargeHit = true;
+          player.kx += Math.cos(e.chargeAngle) * 620;
+          player.ky += Math.sin(e.chargeAngle) * 620;
+          shake = Math.max(shake, 7);
+          hurtPlayer(player.maxHp * 0.35 + player.mods.armor); // 冲锋撞击：生命上限的 35%
+        }
+        if (e.chargeLeft <= 0) { e.mode = 'recover'; e.chargeState = 'recover'; e.modeT = 1.15; }
+        return;
+      }
+      if (e.mode === 'summon') {
+        bossContact(e, d);
+        e.modeT -= dt;
+        if (e.modeT <= 0) {
+          gromSummon(e);
+          e.summonCd = 10.5;
+          e.mode = 'stalk';
+        }
+        return;
+      }
+      if (e.mode === 'recover') { // 冲过头喘息，是输出窗口
+        e.modeT -= dt;
+        e.chargeCd -= dt; e.summonCd -= dt;
+        e.x += dx / d * 42 * dt; e.y += dy / d * 42 * dt;
+        bossContact(e, d);
+        if (e.modeT <= 0) { e.mode = 'stalk'; e.chargeState = ''; }
+        return;
+      }
+      // stalk：血厚压迫，逼近玩家，冷却好了就召唤或蓄力冲锋；
+      // 距离拉太开时加速追赶，不给无限放风筝的机会
+      e.chargeCd -= dt; e.summonCd -= dt;
+      var chaseBoost = d > 700 ? 2.2 : d > 500 ? 1.5 : 1;
+      var gsp = Math.min(enemySpeedCap(), e.speed * chaseBoost) * (slowed ? 0.85 : 1);
+      if (d > e.r + player.r - 4) { e.x += dx / d * gsp * dt; e.y += dy / d * gsp * dt; }
+      bossContact(e, Math.hypot(player.x - e.x, player.y - e.y));
+      if (e.summonCd <= 0 && d < 780) {
+        e.mode = 'summon'; e.modeT = 0.5;
+        sfx('zap');
+      } else if (e.chargeCd <= 0 && d > 60 && d < 720) {
+        e.mode = 'windup'; e.chargeState = 'windup'; e.modeT = 0.7;
+        e.lockX = player.x; e.lockY = player.y;
+        e.chargeAngle = Math.atan2(e.lockY - e.y, e.lockX - e.x);
+        sfx('zap');
+      }
+      return;
+    }
+    // 夜幕君王
+    if (!e.enraged && e.hp <= e.maxHp * 0.3) { // 血量低于 30% 狂暴加速
+      e.enraged = true;
+      e.barrageCd = Math.min(e.barrageCd, 0.4);
+      e.teleportCd = Math.min(e.teleportCd, 2.5);
+      e.evoFlash = 0.65;
+      burst(e.x, e.y, '#e0453a', 46, 340);
+      effects.push({ kind: 'ring', x: e.x, y: e.y, r: 20, maxR: 230, life: 0.5, color: '#e0453a' });
+      shake = Math.max(shake, 7);
+      toast('夜幕君王狂暴了！');
+      sfx('warn'); sfx('boom');
+    }
+    bossContact(e, d);
+    if (e.castT > 0) { // 弹幕蓄力：原地聚能，光圈收拢就是开火信号
+      e.castT -= dt;
+      if (Math.random() < dt * 30) {
+        burst(e.x + rand(-e.r, e.r), e.y + rand(-e.r, e.r), '#c9b8ff', 1, 80);
+      }
+      if (e.castT <= 0) kingBarrage(e);
+      return;
+    }
+    e.teleportCd -= dt;
+    e.barrageCd -= dt;
+    if (e.teleportCd <= 0) {
+      kingTeleport(e);
+      e.teleportCd = e.enraged ? 4.2 : 6.2;
+      e.barrageCd = Math.min(e.barrageCd, 0.55); // 瞬移落地不久就放一轮弹幕
+      return;
+    }
+    if (e.barrageCd <= 0) {
+      e.castT = e.enraged ? 0.5 : 0.65;
+      e.barrageCd = e.enraged ? 3.1 : 4.3;
+      sfx('zap');
+      return;
+    }
+    // 保持距离横移游走，不跟玩家贴身肉搏
+    var radial = d > 350 ? 1 : d < 225 ? -0.72 : 0;
+    var ksp = e.speed * (e.enraged ? 1.55 : 1) * (slowed ? 0.85 : 1);
+    e.x += (dx / d * radial - dy / d * e.strafeDir * 0.55) * ksp * dt;
+    e.y += (dy / d * radial + dx / d * e.strafeDir * 0.55) * ksp * dt;
   }
 
   /* ---------------- 战斗 ---------------- */
@@ -1263,8 +1567,18 @@
     // 每秒回复与阶段回血不动，磁铁/清屏/风行的掉率段宽也不变
     var heartThreshold = (e.elite ? 0.05 : heartChance) * (phaseIdx === 2 ? 0.7 : 1);
     if (e.boss) { // 只有首领精英掉宝箱，普通精英已是怪潮本身
-      pickups.push({ x: e.x, y: e.y, kind: 'chest', bob: 0 });
+      if (e.namedBoss) {
+        pickups.push({ x: e.x, y: e.y, kind: 'bosschest', bossId: e.bossKind, bossName: e.name, bob: 0 });
+        bossesDefeated.push(e.name);
+        if (e.bossKind === 'king') { // 君王倒下，场上弹幕一并消散
+          projectiles = projectiles.filter(function (p) { return p.kind !== 'bossbolt'; });
+        }
+        toast('击败了' + e.name + '！');
+      } else {
+        pickups.push({ x: e.x, y: e.y, kind: 'chest', bob: 0 });
+      }
       if (bossRef === e) bossRef = null;
+      refreshBossRef();
       shake = Math.max(shake, 7);
     } else if (roll < heartThreshold) pickups.push({ x: e.x, y: e.y, kind: 'heart', bob: 0 }); // 普通精英掉心率更高，围攻里给续航
     // 磁铁能吸全图经验，掉率压低：心心之后 0.15% 这一段；清屏 0.35%；风行碎片约 2%
@@ -1678,6 +1992,7 @@
     evolutionTick();
     phaseTick();
     collapseTick();
+    bossTick(dt);
     spawnLogic(dt);
 
     var iv = inputVector();
@@ -1739,8 +2054,10 @@
       e.touchCd -= dt; e.wobble += dt * 6; e.stun = Math.max(0, (e.stun || 0) - dt);
       if (e.spawnProtectT > 0) e.spawnProtectT = Math.max(0, e.spawnProtectT - dt);
       if (e.protectTextT > 0) e.protectTextT -= dt;
+      if (mobPauseT > 0 && !e.namedBoss) return; // Boss 登场：小怪短暂停顿
+      if (e.namedBoss) { bossMove(e, dt); return; }
       if (e.type === 'boar') { boarMove(e, dt); return; } // 野猪：锁定/蓄力/冲锋/喘息状态机
-      if (e.boss && phaseIdx === 2 && !e.eliteEnraged) { // 限时狂暴只属于首领精英
+      if (e.boss && !e.namedBoss && phaseIdx === 2 && !e.eliteEnraged) { // 限时狂暴只属于首领精英
         if (e.eliteEnrageWarnT > 0) { // 狂暴预警中：红光闪烁 1 秒，期间属性不变，玩家拉开距离
           e.eliteEnrageWarnT -= dt;
           if (e.eliteEnrageWarnT <= 0) {
@@ -1845,7 +2162,11 @@
         var ps = p.speed || 520; p.vx = Math.cos(na) * ps; p.vy = Math.sin(na) * ps;
       }
       p.x += p.vx * dt; p.y += p.vy * dt;
-      if (p.kind === 'spit') {
+      if (p.kind === 'spit' || p.kind === 'bossbolt') {
+        if (p.kind === 'bossbolt' && Math.random() < 0.55) {
+          particles.push({ x: p.x, y: p.y, vx: rand(-24, 24), vy: rand(-24, 24),
+            life: 0.3, maxLife: 0.3, r: rand(2, 3.6), color: '#a06ee0' });
+        }
         if (dist2(p.x, p.y, player.x, player.y) < Math.pow(p.r + player.r - 3, 2)) {
           p.life = 0; hurtPlayer(p.dmg);
         }
@@ -1912,6 +2233,12 @@
         } else if (pk.kind === 'wind') {
           player.windT = 5; // 风行：+10% 移速持续 5 秒（刷新时长，不叠加，不抬高怪物上限）
           burst(player.x, player.y, '#7ee8d8', 22, 240); // 只留光效与 HUD 小图标，不报数字
+        } else if (pk.kind === 'bosschest') {
+          var healAmt = Math.round(player.maxHp * 0.3);
+          player.hp = Math.min(player.maxHp, player.hp + healAmt);
+          addText(player.x, player.y - 24, '+' + healAmt, '#7ee8a2', 18);
+          toast('Boss 宝箱！');
+          openBossChest(pk);
         } else if (pk.kind === 'chest') {
           player.hp = Math.min(player.maxHp, player.hp + 30);
           toast('精英宝箱！回复 30 并获得强化');
@@ -2024,16 +2351,85 @@
     }
     return out;
   }
-  function openLevelUp() {
-    if (state !== 'playing' && state !== 'levelup') return;
-    state = 'levelup';
+
+  /* ---------------- Boss 宝箱奖励 ----------------
+     平时升级拿不到的强化：必出「所有武器升 1 级」（满级/融合武器也能再升），
+     再从四件专属奖励里随机两件，君王宝箱的数值更强。 */
+  function bossRewardChoices(bossId) {
+    var king = bossId === 'king';
+    var all = { kind: 'bossreward', id: 'allweapons', name: '万象强化', glyph: '全', color: '#d98a2d',
+      tag: '★ Boss 宝箱 ★', diffTitle: '强化前后',
+      diff: Object.keys(player.weapons).map(function (id) {
+        var entry = player.weapons[id];
+        return [weaponDef(id, entry).name, 'Lv.' + entry.level, 'Lv.' + (entry.level + 1)];
+      }),
+      desc: '所有武器立刻升 1 级——已经满级的、融合的，也能再往上冲。' };
+    var heartAmt = king ? 80 : 50;
+    var powerPct = king ? 0.4 : 0.25;
+    var cdMult = king ? 0.78 : 0.85, speedMult = king ? 1.15 : 1.1;
+    var critAmt = king ? 0.3 : 0.2;
+    var xpMult = king ? 1.4 : 1.25;
+    var pool = [
+      { kind: 'bossreward', id: 'heartcore', v1: heartAmt,
+        name: king ? '君王之心' : '巨兽之心', glyph: '心', color: '#c93b3b',
+        tag: '★ Boss 宝箱 ★', diffTitle: '强化前后',
+        diff: [['生命上限', String(player.maxHp), String(player.maxHp + heartAmt)],
+               ['当前生命', String(Math.ceil(player.hp)), String(player.maxHp + heartAmt) + '（回满）']],
+        desc: '生命上限 +' + heartAmt + '，并立刻回满生命。' },
+      { kind: 'bossreward', id: 'power', v1: powerPct, name: '猎王之力', glyph: '王', color: '#a51f2d',
+        tag: '★ Boss 宝箱 ★', diffTitle: '强化前后',
+        diff: [['全部伤害', '×' + fmtN(player.mods.dmg), '×' + fmtN(player.mods.dmg * (1 + powerPct))]],
+        desc: '全部伤害 +' + Math.round(powerPct * 100) + '%，永久生效。' },
+      { kind: 'bossreward', id: 'haste', v1: cdMult, v2: speedMult, name: '疾风刻印', glyph: '疾', color: '#37b8a2',
+        tag: '★ Boss 宝箱 ★', diffTitle: '强化前后',
+        diff: [['武器冷却', fmtN(player.mods.cd * 100) + '%', fmtN(player.mods.cd * cdMult * 100) + '%'],
+               ['移动速度', String(Math.round(playerSustainedSpeed())),
+                String(Math.round(playerSustainedSpeed() * speedMult))]],
+        desc: '武器冷却 -' + Math.round((1 - cdMult) * 100) + '%，移动速度 +' +
+          Math.round((speedMult - 1) * 100) + '%，永久生效。' },
+      { kind: 'bossreward', id: 'critcrown', v1: critAmt, name: '暴击王冠', glyph: '冠', color: '#e09a2d',
+        tag: '★ Boss 宝箱 ★', diffTitle: '强化前后',
+        diff: [['暴击率', fmtN(player.mods.crit * 100) + '%', fmtN((player.mods.crit + critAmt) * 100) + '%']],
+        desc: '暴击率 +' + Math.round(critAmt * 100) + '%（暴击 2 倍伤害），永久生效。' },
+      { kind: 'bossreward', id: 'magnetcore', v1: xpMult, name: '磁力核心', glyph: '核', color: '#8a6ee0',
+        tag: '★ Boss 宝箱 ★', diffTitle: '强化前后',
+        diff: [['拾取范围', String(Math.round(player.mods.magnet)),
+                String(Math.round(player.mods.magnet * 2))],
+               ['经验获取', '×' + fmtN(player.mods.xp), '×' + fmtN(player.mods.xp * xpMult)]],
+        desc: '拾取范围翻倍，经验获取 +' + Math.round((xpMult - 1) * 100) + '%，永久生效。' }
+    ];
+    pool.sort(function () { return Math.random() - 0.5; });
+    return [all].concat(pool.slice(0, 2));
+  }
+  function applyBossReward(u) {
+    if (u.id === 'allweapons') {
+      Object.keys(player.weapons).forEach(function (id) { player.weapons[id].level++; });
+      toast('万象强化！所有武器升 1 级！');
+    } else if (u.id === 'heartcore') {
+      player.maxHp += u.v1;
+      player.hp = player.maxHp;
+      toast(u.name + '！生命上限提升并回满！');
+    } else if (u.id === 'power') {
+      player.mods.dmg *= 1 + u.v1;
+      toast('猎王之力！全部伤害大幅提升！');
+    } else if (u.id === 'haste') {
+      player.mods.cd *= u.v1;
+      player.mods.speed *= u.v2;
+      toast('疾风刻印！攻速与移速提升！');
+    } else if (u.id === 'critcrown') {
+      player.mods.crit += u.v1;
+      toast('暴击王冠！刀刀暴击！');
+    } else if (u.id === 'magnetcore') {
+      player.mods.magnet *= 2;
+      player.mods.xp *= u.v1;
+      toast('磁力核心！经验滚滚来！');
+    }
+    burst(player.x, player.y, '#ffd98a', 55, 340);
+    effects.push({ kind: 'ring', x: player.x, y: player.y, r: 18, maxR: 240, life: 0.5, color: '#ffd98a' });
+    shake = Math.max(shake, 5);
     sfx('level');
-    var choices = pickChoices();
-    currentChoices = choices;
-    var hasFusionCard = choices.some(function (u) { return u.kind === 'fusion' || u.kind === 'absorb'; });
-    $('lvlsub').textContent = 'Lv.' + player.level + ' · ' +
-      (hasFusionCard ? '★ 四选一：1 张金色融合卡 + 3 张普通强化 ★' : '三选一，选一个强化') +
-      (pendingLevels > 1 ? '（还有 ' + pendingLevels + ' 次）' : '');
+  }
+  function renderChoiceCards(choices) {
     var wrap = $('cards');
     wrap.className = 'cards' + (choices.length === 4 ? ' four' : '');
     document.querySelector('#levelup .panel').className = 'panel' + (choices.length === 4 ? ' four' : '');
@@ -2048,11 +2444,40 @@
               '<span class="d-after">' + row[2] + '</span></span>';
           }).join('') + '</span>';
       }
-      return '<button type="button" class="card' + ((u.kind === 'fusion' || u.kind === 'absorb') ? ' fusion' : '') +
+      var gold = (u.kind === 'fusion' || u.kind === 'absorb' || u.kind === 'bossreward');
+      return '<button type="button" class="card' + (gold ? ' fusion' : '') +
         '" data-idx="' + i + '"><span class="key">' + (i + 1) + '</span>' +
         '<span class="glyph" style="background:' + u.color + '">' + u.glyph + '</span>' +
         '<span class="tag">' + u.tag + '</span><h3>' + u.name + '</h3><p>' + u.desc + '</p>' + diffHtml + '</button>';
     }).join('');
+  }
+  function openBossChest(pk) {
+    if (state !== 'playing' && state !== 'levelup') return;
+    state = 'levelup';
+    choiceMode = 'bosschest';
+    sfx('level');
+    var choices = bossRewardChoices(pk.bossId);
+    currentChoices = choices;
+    $('lvltitle').textContent = 'Boss 宝箱';
+    $('lvlsub').textContent = '击败了' + pk.bossName + ' · 选一件平时拿不到的奖励';
+    renderChoiceCards(choices);
+    $('levelup').classList.add('show');
+    updateHud();
+    needsDraw = true;
+  }
+  function openLevelUp() {
+    if (state !== 'playing' && state !== 'levelup') return;
+    state = 'levelup';
+    choiceMode = 'level';
+    sfx('level');
+    $('lvltitle').textContent = '升级！';
+    var choices = pickChoices();
+    currentChoices = choices;
+    var hasFusionCard = choices.some(function (u) { return u.kind === 'fusion' || u.kind === 'absorb'; });
+    $('lvlsub').textContent = 'Lv.' + player.level + ' · ' +
+      (hasFusionCard ? '★ 四选一：1 张金色融合卡 + 3 张普通强化 ★' : '三选一，选一个强化') +
+      (pendingLevels > 1 ? '（还有 ' + pendingLevels + ' 次）' : '');
+    renderChoiceCards(choices);
     $('levelup').classList.add('show');
     updateHud(); // 只刷这一次，让等级/经验与选卡标题一致（内部有缓存，只写变化的值）
     needsDraw = true; // 背景只画一帧定格，选卡期间不再重绘画布
@@ -2083,6 +2508,8 @@
       shake = Math.max(shake, 7);
       toast(fw.parts.length + ' 重融合！「' + fw.customName + '」！');
       sfx('boom');
+    } else if (u.kind === 'bossreward') {
+      applyBossReward(u);
     } else if (u.kind === 'weapon') {
       if (player.weapons[u.id]) player.weapons[u.id].level++;
       else player.weapons[u.id] = { level: 1, timer: 0.15 };
@@ -2095,8 +2522,16 @@
       player.xp += (u.amount || 18);
       while (player.xp >= xpNeed(player.level)) { player.xp -= xpNeed(player.level); player.level++; pendingLevels++; }
     }
-    pendingLevels--;
     renderWeaponSlots();
+    if (choiceMode === 'bosschest') { // Boss 宝箱不消耗升级次数，排队的升级接着选
+      choiceMode = 'level';
+      if (pendingLevels > 0) { openLevelUp(); return; }
+      $('levelup').classList.remove('show');
+      state = 'playing';
+      updateHud();
+      return;
+    }
+    pendingLevels--;
     if (pendingLevels > 0) { openLevelUp(); return; }
     $('levelup').classList.remove('show');
     state = 'playing';
@@ -2153,6 +2588,7 @@
   }
   function gameOver(won) {
     state = 'over';
+    $('bosswarn').style.display = 'none';
     burst(player.x, player.y, won ? '#ffd98a' : '#c93b3b', 60, 340);
     if (!sessionBest || gameTime > sessionBest.time) sessionBest = { time: gameTime, kills: kills, level: player.level };
     $('overtitle').textContent = won ? '黎明已至！' : '你倒下了';
@@ -2168,7 +2604,8 @@
         (entry.fusion ? '（' + entry.parts.map(function (p) { return WEAPONS[p].glyph; }).join('＋') + ' 融合）' : '');
     }).join(' · ');
     $('r-build').textContent = player.charName + ' · 主动【' + player.def.active.name + '】· 被动【' + player.def.passive.name + '】' +
-      '\n打到了' + curPhase.label + ' · 本局构筑：' + build;
+      '\n打到了' + curPhase.label + ' · 本局构筑：' + build +
+      (bossesDefeated.length ? '\n已击败：' + bossesDefeated.join('、') : '');
     $('againbtn').textContent = won ? '再战一局' : '再来一局';
     setTimeout(function () { if (state === 'over') { $('gameover').classList.add('show'); needsDraw = true; } }, won ? 400 : 900);
     sfx(won ? 'level' : 'boom');
@@ -2240,14 +2677,23 @@
     var windOn = player.windT > 0;
     if (hudCache.windOn !== windOn) { hudCache.windOn = windOn; $('windicon').className = windOn ? 'on' : ''; }
     updateSkillHud();
+    refreshBossRef();
     var bossShown = !!(bossRef && bossRef.hp > 0);
     if (hudCache.bossShown !== bossShown) {
       hudCache.bossShown = bossShown;
       $('bossbar').style.display = bossShown ? 'block' : 'none';
     }
     if (bossShown) {
-      setHudText('bossname', $('bossname'), bossRef.name + '首领');
-      setHudWidth('bossw', $('bossfill'), bossRef.hp / bossRef.maxHp * 100);
+      setHudText('bossname', $('bossname'), bossRef.namedBoss ? bossRef.name : bossRef.name + '首领');
+      var bpct = (clamp(bossRef.hp / bossRef.maxHp, 0, 1) * 100).toFixed(1) + '%';
+      if (hudCache.bossw !== bpct) { hudCache.bossw = bpct; $('bossfill').style.width = bpct; }
+    }
+    var warn = activeBossWarning();
+    var warnEl = $('bosswarn');
+    warnEl.style.display = warn ? 'block' : 'none';
+    if (warn) {
+      setHudText('bosswarn', warnEl,
+        '⚠ ' + warn.name + ' 即将降临 · ' + Math.max(1, Math.ceil(warn.at - gameTime)) + ' ⚠');
     }
   }
 
@@ -2357,9 +2803,10 @@
   }
   function drawChargeLanes() {
     enemies.forEach(function (e) {
-      if (e.type !== 'boar' || e.hp <= 0) return;
+      if ((e.type !== 'boar' && e.bossKind !== 'grom') || e.hp <= 0) return;
+      var st = e.bossKind === 'grom' ? e.mode : e.chargeState;
       var s = toScreen(e.x, e.y);
-      if (e.chargeState === 'windup') {
+      if (st === 'windup') {
         // 锁定红线：从野猪指向锁定点并延长，横移出红线即可躲开
         var len = Math.hypot(e.lockX - e.x, e.lockY - e.y) + 250;
         ctx.save(); ctx.translate(s.x, s.y); ctx.rotate(e.chargeAngle);
@@ -2379,7 +2826,7 @@
         ctx.moveTo(ls.x - 34, ls.y); ctx.lineTo(ls.x + 34, ls.y);
         ctx.moveTo(ls.x, ls.y - 34); ctx.lineTo(ls.x, ls.y + 34);
         ctx.stroke();
-      } else if (e.chargeState === 'charge') {
+      } else if (st === 'charge') {
         ctx.save(); ctx.translate(s.x, s.y); ctx.rotate(e.chargeAngle);
         ctx.fillStyle = 'rgba(232,220,192,0.15)';
         ctx.fillRect(-200, -e.r * 0.72, 200, e.r * 1.44);
@@ -2387,9 +2834,37 @@
       }
     });
   }
+
+  function drawBossWarning() {
+    var entry = activeBossWarning();
+    if (!entry || state !== 'playing') return;
+    var pos = bossSpawnPos(entry);
+    var s = toScreen(pos.x, pos.y);
+    s.x = clamp(s.x, 52, W - 52); // 落点在屏外时贴边指示方向
+    s.y = clamp(s.y, 52, H - 52);
+    var pulse = 0.55 + Math.sin(gameTime * 10) * 0.3;
+    ctx.fillStyle = 'rgba(224,45,35,0.16)';
+    ctx.beginPath(); ctx.arc(s.x, s.y, 58, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,60,45,' + pulse + ')';
+    ctx.lineWidth = 4;
+    ctx.setLineDash([14, 9]);
+    ctx.lineDashOffset = -gameTime * 90;
+    ctx.beginPath(); ctx.arc(s.x, s.y, 58, 0, Math.PI * 2); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.strokeStyle = 'rgba(255,90,74,' + pulse + ')';
+    ctx.lineWidth = 2.6;
+    ctx.beginPath(); ctx.arc(s.x, s.y, 40, 0, Math.PI * 2); ctx.stroke();
+    ctx.font = '900 38px "Noto Serif SC", serif';
+    ctx.textAlign = 'center';
+    ctx.strokeStyle = 'rgba(0,0,0,0.7)'; ctx.lineWidth = 5;
+    ctx.strokeText('！', s.x, s.y + 14);
+    ctx.fillStyle = '#ff5a4a';
+    ctx.fillText('！', s.x, s.y + 14);
+  }
   function drawEnemy(e) {
     var s = toScreen(e.x, e.y);
-    if (s.x < -90 || s.x > W + 90 || s.y < -90 || s.y > H + 90) return;
+    var cullMargin = e.namedBoss ? 190 : 90;
+    if (s.x < -cullMargin || s.x > W + cullMargin || s.y < -cullMargin || s.y > H + cullMargin) return;
     var bob = Math.sin(e.wobble) * (e.type === 'bat' || e.type === 'ghost' ? 5 : 2);
     shadow(s.x, s.y, e.r);
     ctx.save();
@@ -2397,7 +2872,7 @@
     var pop = 1 + (e.evoFlash || 0) * 0.5; // 刚进化的瞬间膨胀一下
     ctx.scale(pop, pop);
     var flash = e.flash > 0;
-    if (e.tier > 0) { // 进化尖刺：阶数越高越多、颜色越凶
+    if (e.tier > 0 && !e.namedBoss) { // 进化尖刺：阶数越高越多、颜色越凶
       var spikeColor = flash ? '#ffffff' : EVO_COLORS[Math.min(e.tier - 1, EVO_COLORS.length - 1)];
       var spikes = 5 + Math.min(e.tier, 4);
       ctx.fillStyle = spikeColor;
@@ -2571,6 +3046,173 @@
           ctx.stroke();
         }
       }
+    } else if (e.type === 'grom') { // 荆棘巨兽·格罗姆
+      var gface = (e.mode === 'windup' || e.mode === 'charge')
+        ? (Math.cos(e.chargeAngle) < 0 ? -1 : 1) : (player.x >= e.x ? 1 : -1);
+      ctx.scale(gface, 1);
+      if (e.mode === 'windup') ctx.translate(rand(-2, 2), rand(-1.5, 1.5)); // 蓄力发抖
+      if (e.mode === 'summon') { // 召唤蓄力：荆棘泛绿光
+        ctx.fillStyle = 'rgba(126,232,162,' + (0.2 + Math.sin(gameTime * 12) * 0.1) + ')';
+        ctx.beginPath(); ctx.arc(0, 0, e.r * 1.28, 0, Math.PI * 2); ctx.fill();
+      }
+      // 粗腿
+      ctx.fillStyle = dark;
+      [[-0.58, 0.66], [0.4, 0.66], [-0.22, 0.82], [0.66, 0.82]].forEach(function (leg) {
+        ctx.beginPath();
+        ctx.ellipse(leg[0] * e.r, leg[1] * e.r, e.r * 0.24, e.r * 0.3, 0, 0, Math.PI * 2);
+        ctx.fill();
+      });
+      // 树皮身躯
+      ctx.fillStyle = body;
+      ctx.beginPath(); ctx.ellipse(-e.r * 0.06, e.r * 0.06, e.r * 1.04, e.r * 0.88, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = 'rgba(0,0,0,0.22)';
+      ctx.beginPath(); ctx.ellipse(-e.r * 0.06, e.r * 0.42, e.r * 0.9, e.r * 0.48, 0, 0, Math.PI); ctx.fill();
+      // 背上荆棘
+      ctx.fillStyle = flash ? '#ffffff' : '#d8c9a3';
+      for (var ti = 0; ti < 7; ti++) {
+        var ta = Math.PI * (0.98 - ti * 0.145);
+        var tx0 = Math.cos(ta) * e.r * 0.98 - e.r * 0.06, ty0 = Math.sin(ta) * -e.r * 0.82 + e.r * 0.02;
+        var tlen = e.r * (0.34 + Math.sin(ti * 1.7) * 0.1);
+        ctx.beginPath();
+        ctx.moveTo(tx0 - e.r * 0.13, ty0 + e.r * 0.1);
+        ctx.lineTo(tx0 + Math.cos(ta) * tlen * 0.4, ty0 - tlen);
+        ctx.lineTo(tx0 + e.r * 0.13, ty0 + e.r * 0.1);
+        ctx.closePath(); ctx.fill();
+      }
+      // 树皮纹路
+      ctx.strokeStyle = 'rgba(20,36,16,0.55)'; ctx.lineWidth = 3; ctx.lineCap = 'round';
+      [-0.62, -0.3, 0.02].forEach(function (off) {
+        ctx.beginPath();
+        ctx.moveTo(off * e.r, -e.r * 0.55);
+        ctx.quadraticCurveTo((off + 0.14) * e.r, 0, off * e.r, e.r * 0.62);
+        ctx.stroke();
+      });
+      // 苔藓
+      ctx.fillStyle = 'rgba(126,200,110,0.5)';
+      [[-0.72, -0.3, 0.2], [-0.42, 0.28, 0.15], [0.18, -0.62, 0.16]].forEach(function (moss) {
+        ctx.beginPath();
+        ctx.arc(moss[0] * e.r, moss[1] * e.r, moss[2] * e.r, 0, Math.PI * 2);
+        ctx.fill();
+      });
+      // 头 + 吻部
+      ctx.fillStyle = body;
+      ctx.beginPath(); ctx.arc(e.r * 0.66, -e.r * 0.3, e.r * 0.54, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = dark;
+      ctx.beginPath(); ctx.ellipse(e.r * 1.08, -e.r * 0.08, e.r * 0.36, e.r * 0.3, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#1c2b16';
+      ctx.beginPath(); ctx.arc(e.r * 1.24, -e.r * 0.16, e.r * 0.07, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(e.r * 1.24, e.r * 0.02, e.r * 0.07, 0, Math.PI * 2); ctx.fill();
+      // 獠牙
+      ctx.strokeStyle = '#f2ead8'; ctx.lineWidth = e.r * 0.11; ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(e.r * 0.94, e.r * 0.16);
+      ctx.quadraticCurveTo(e.r * 1.3, e.r * 0.24, e.r * 1.38, -e.r * 0.22);
+      ctx.stroke();
+      // 头顶大荆棘角
+      ctx.fillStyle = flash ? '#ffffff' : '#d8c9a3';
+      ctx.beginPath();
+      ctx.moveTo(e.r * 0.42, -e.r * 0.72);
+      ctx.quadraticCurveTo(e.r * 0.3, -e.r * 1.3, e.r * 0.62, -e.r * 1.42);
+      ctx.quadraticCurveTo(e.r * 0.66, -e.r * 1.05, e.r * 0.78, -e.r * 0.78);
+      ctx.closePath(); ctx.fill();
+      // 眼睛：蓄力/冲锋时变红
+      var gEye = (e.mode === 'windup' || e.mode === 'charge') ? '#ff2a1a' : '#ffb35d';
+      ctx.fillStyle = gEye;
+      ctx.beginPath(); ctx.arc(e.r * 0.78, -e.r * 0.42, e.r * 0.1, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = dark; ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.moveTo(e.r * 0.58, -e.r * 0.6); ctx.lineTo(e.r * 0.96, -e.r * 0.48); ctx.stroke();
+      if (e.mode === 'recover') { // 喘息晕圈
+        ctx.strokeStyle = 'rgba(255,217,138,0.9)'; ctx.lineWidth = 2.6;
+        for (var gdi = 0; gdi < 3; gdi++) {
+          var gda = gameTime * 6 + gdi / 3 * Math.PI * 2;
+          ctx.beginPath();
+          ctx.arc(e.r * 0.66 + Math.cos(gda) * e.r * 0.45, -e.r * 1.18 + Math.sin(gda) * e.r * 0.16, 4, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      }
+    } else if (e.type === 'king') { // 夜幕君王
+      ctx.scale(player.x >= e.x ? 1 : -1, 1);
+      // 君王气场（狂暴变红）
+      ctx.fillStyle = e.enraged
+        ? 'rgba(224,69,58,' + (0.2 + Math.sin(gameTime * 9) * 0.08) + ')'
+        : 'rgba(138,110,224,0.18)';
+      ctx.beginPath(); ctx.arc(0, -e.r * 0.1, e.r * 1.3, 0, Math.PI * 2); ctx.fill();
+      if (e.castT > 0) { // 弹幕蓄力光圈收拢
+        ctx.strokeStyle = 'rgba(201,184,255,0.9)'; ctx.lineWidth = 3.4;
+        ctx.beginPath();
+        ctx.arc(0, -e.r * 0.1, e.r * (1.15 + e.castT * 0.9), 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      // 斗篷（下摆飘动）
+      ctx.fillStyle = dark;
+      ctx.beginPath();
+      ctx.moveTo(-e.r * 0.62, -e.r * 0.62);
+      ctx.quadraticCurveTo(-e.r * 1.02, e.r * 0.3, -e.r * 0.88, e.r * 1.02);
+      for (var hem = 0; hem < 5; hem++) {
+        var hx0 = -e.r * 0.88 + hem * e.r * 0.44;
+        ctx.quadraticCurveTo(hx0 + e.r * 0.22, e.r * (0.78 + Math.sin(gameTime * 5 + hem * 1.4) * 0.1),
+          hx0 + e.r * 0.44, e.r * 1.02);
+      }
+      ctx.quadraticCurveTo(e.r * 1.02, e.r * 0.3, e.r * 0.62, -e.r * 0.62);
+      ctx.quadraticCurveTo(0, -e.r * 0.92, -e.r * 0.62, -e.r * 0.62);
+      ctx.closePath(); ctx.fill();
+      // 内袍
+      ctx.fillStyle = body;
+      ctx.beginPath();
+      ctx.moveTo(-e.r * 0.44, -e.r * 0.55);
+      ctx.quadraticCurveTo(-e.r * 0.62, e.r * 0.4, -e.r * 0.5, e.r * 0.92);
+      ctx.lineTo(e.r * 0.5, e.r * 0.92);
+      ctx.quadraticCurveTo(e.r * 0.62, e.r * 0.4, e.r * 0.44, -e.r * 0.55);
+      ctx.quadraticCurveTo(0, -e.r * 0.78, -e.r * 0.44, -e.r * 0.55);
+      ctx.closePath(); ctx.fill();
+      // 肩甲
+      ctx.fillStyle = '#4a3566';
+      [-1, 1].forEach(function (dir) {
+        ctx.beginPath();
+        ctx.ellipse(dir * e.r * 0.62, -e.r * 0.52, e.r * 0.34, e.r * 0.26, dir * 0.4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#ffd98a'; ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        ctx.ellipse(dir * e.r * 0.62, -e.r * 0.52, e.r * 0.34, e.r * 0.26, dir * 0.4, Math.PI * 0.9, Math.PI * 1.9);
+        ctx.stroke();
+      });
+      // 胸口宝石
+      ctx.fillStyle = e.enraged ? '#ff5a4a' : '#a06ee0';
+      ctx.save(); ctx.translate(0, -e.r * 0.28); ctx.rotate(Math.PI / 4);
+      ctx.fillRect(-e.r * 0.13, -e.r * 0.13, e.r * 0.26, e.r * 0.26);
+      ctx.restore();
+      // 苍白面具
+      ctx.fillStyle = flash ? '#ffffff' : '#e8e2d4';
+      ctx.beginPath(); ctx.ellipse(0, -e.r * 0.72, e.r * 0.4, e.r * 0.5, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = e.enraged ? '#ff2a1a' : '#8a6ee0';
+      [-1, 1].forEach(function (dir) {
+        ctx.beginPath();
+        ctx.ellipse(dir * e.r * 0.17, -e.r * 0.78, e.r * 0.09, e.r * 0.05, dir * -0.35, 0, Math.PI * 2);
+        ctx.fill();
+      });
+      ctx.strokeStyle = '#8f8875'; ctx.lineWidth = 2.4; ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-e.r * 0.12, -e.r * 0.42); ctx.lineTo(e.r * 0.12, -e.r * 0.42);
+      ctx.stroke();
+      // 王冠
+      ctx.fillStyle = '#ffd98a';
+      ctx.beginPath();
+      ctx.moveTo(-e.r * 0.42, -e.r * 1.08);
+      ctx.lineTo(-e.r * 0.46, -e.r * 1.52); ctx.lineTo(-e.r * 0.2, -e.r * 1.24);
+      ctx.lineTo(0, -e.r * 1.66); ctx.lineTo(e.r * 0.2, -e.r * 1.24);
+      ctx.lineTo(e.r * 0.46, -e.r * 1.52); ctx.lineTo(e.r * 0.42, -e.r * 1.08);
+      ctx.quadraticCurveTo(0, -e.r * 0.96, -e.r * 0.42, -e.r * 1.08);
+      ctx.closePath(); ctx.fill();
+      ctx.fillStyle = '#e0453a';
+      ctx.beginPath(); ctx.arc(0, -e.r * 1.14, e.r * 0.09, 0, Math.PI * 2); ctx.fill();
+      // 手中夜幕宝珠（蓄力时涨大）
+      var orbR = e.r * (e.castT > 0 ? 0.34 : 0.24);
+      var og = ctx.createRadialGradient(e.r * 0.86, e.r * 0.02, 1, e.r * 0.86, e.r * 0.02, orbR * 2.1);
+      og.addColorStop(0, 'rgba(240,232,255,0.98)');
+      og.addColorStop(0.45, e.enraged ? 'rgba(224,69,58,0.9)' : 'rgba(160,110,224,0.9)');
+      og.addColorStop(1, 'rgba(90,50,160,0)');
+      ctx.fillStyle = og;
+      ctx.beginPath(); ctx.arc(e.r * 0.86, e.r * 0.02, orbR * 2.1, 0, Math.PI * 2); ctx.fill();
     } else { // brute
       ctx.fillStyle = dark;
       ctx.beginPath(); ctx.ellipse(0, e.r * 0.25, e.r * 0.95, e.r * 0.85, 0, 0, Math.PI * 2); ctx.fill();
@@ -2611,7 +3253,7 @@
         ctx.fill();
       }
     }
-    if (e.tier > 0) { // 进化光环：虚线环绕，残血狂暴时变红
+    if (e.tier > 0 && !e.namedBoss) { // 进化光环：虚线环绕，残血狂暴时变红
       var enraged = e.tier >= 3 && e.hp < e.maxHp * 0.35;
       ctx.strokeStyle = enraged
         ? 'rgba(224,69,58,' + (0.65 + Math.sin(gameTime * 9) * 0.3) + ')'
@@ -2663,6 +3305,23 @@
         ctx.lineWidth = 3.5;
         ctx.beginPath(); ctx.arc(s.x, s.y, e.r + 18, 0, Math.PI * 2); ctx.stroke();
       }
+    }
+    if (e.namedBoss) { // Boss 头顶血条＋名字
+      var bw2 = Math.max(136, e.r * 2.3), bx2 = s.x - bw2 / 2, by2 = s.y - e.r - 42;
+      ctx.font = '900 14px "Noto Serif SC", serif';
+      ctx.textAlign = 'center';
+      ctx.strokeStyle = 'rgba(0,0,0,0.72)'; ctx.lineWidth = 3.6;
+      ctx.strokeText(e.name, s.x, by2 - 7);
+      ctx.fillStyle = '#ffe1da';
+      ctx.fillText(e.name, s.x, by2 - 7);
+      ctx.fillStyle = 'rgba(0,0,0,0.62)';
+      ctx.fillRect(bx2 - 1.5, by2 - 1.5, bw2 + 3, 11);
+      ctx.fillStyle = '#3a0f14';
+      ctx.fillRect(bx2, by2, bw2, 8);
+      ctx.fillStyle = e.bossKind === 'king' ? '#a06ee0' : '#e0453a';
+      ctx.fillRect(bx2, by2, bw2 * clamp(e.hp / e.maxHp, 0, 1), 8);
+      ctx.strokeStyle = 'rgba(255,217,138,0.8)'; ctx.lineWidth = 1.2;
+      ctx.strokeRect(bx2 - 1.5, by2 - 1.5, bw2 + 3, 11);
     }
     if (!e.boss && e.hp < e.maxHp && (e.elite || e.maxHp > 40)) {
       ctx.fillStyle = 'rgba(0,0,0,0.55)';
@@ -2775,7 +3434,7 @@
       ctx.save(); ctx.translate(s.x, yy);
       ctx.strokeStyle = 'rgba(255,217,138,' + (0.5 + Math.sin(pk.bob * 1.6) * 0.3) + ')';
       ctx.lineWidth = 2;
-      ctx.beginPath(); ctx.arc(0, 0, 21, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.arc(0, 0, pk.kind === 'bosschest' ? 31 : 21, 0, Math.PI * 2); ctx.stroke();
       if (pk.kind === 'heart') {
         ctx.fillStyle = '#e0453a';
         ctx.beginPath();
@@ -2807,7 +3466,8 @@
         ctx.fillStyle = '#a8f0e8';
         ctx.font = '900 15px "Noto Serif SC", serif'; ctx.textAlign = 'center';
         ctx.fillText('风', 0, 5.5);
-      } else { // chest
+      } else { // chest（Boss 宝箱更大一号）
+        if (pk.kind === 'bosschest') ctx.scale(1.45, 1.45);
         ctx.fillStyle = '#8a5a2d'; ctx.fillRect(-16, -8, 32, 20);
         ctx.fillStyle = '#a56c36'; ctx.fillRect(-16, -14, 32, 9);
         ctx.fillStyle = '#ffd98a'; ctx.fillRect(-3.5, -14, 7, 26);
@@ -2878,6 +3538,7 @@
       ctx.restore();
     });
     drawChargeLanes();
+    drawBossWarning();
     var sorted = enemies.slice().sort(function (a, b) { return a.y - b.y; });
     sorted.forEach(drawEnemy);
     if (!(state === 'over' && player.hp <= 0)) drawPlayer();
@@ -2929,6 +3590,15 @@
         g3.addColorStop(1, 'rgba(196,123,45,0)');
         ctx.fillStyle = g3;
         ctx.beginPath(); ctx.arc(s.x, s.y, 11, 0, Math.PI * 2); ctx.fill();
+      } else if (p.kind === 'bossbolt') {
+        var gb = ctx.createRadialGradient(s.x, s.y, 1, s.x, s.y, 19);
+        gb.addColorStop(0, 'rgba(246,240,255,0.98)');
+        gb.addColorStop(0.4, 'rgba(160,110,224,0.92)');
+        gb.addColorStop(1, 'rgba(90,50,160,0)');
+        ctx.fillStyle = gb;
+        ctx.beginPath(); ctx.arc(s.x, s.y, 19, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#f6f0ff';
+        ctx.beginPath(); ctx.arc(s.x, s.y, 4.6, 0, Math.PI * 2); ctx.fill();
       } else if (p.kind === 'spit') {
         ctx.fillStyle = '#b8e986';
         ctx.beginPath(); ctx.arc(s.x, s.y, 7.5, 0, Math.PI * 2); ctx.fill();
@@ -3127,6 +3797,5 @@
   });
 })();
 </script>
-<style>.hub-back{position:fixed;top:8px;right:8px;z-index:9999;background:rgba(8,16,12,.72);color:#f2ead8;border:1px solid rgba(242,234,216,.35);border-radius:999px;padding:6px 12px;font-size:13px;font-weight:700;text-decoration:none;font-family:system-ui,sans-serif}</style><a class="hub-back" href="../">‹ 大厅</a>
 </body>
 </html>
